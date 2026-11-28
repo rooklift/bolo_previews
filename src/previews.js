@@ -1,5 +1,6 @@
 "use strict";
-/* Flip-book viewer: one map at a time, at sprite scale, centred on its land. */
+/* Flip-book viewer: one map at a time, at sprite scale, centred on its land,
+ * with the current folder listed down the side to pick from and move about. */
 
 const { MAP_SIZE, DEEP_SEA, EDGE_MIN, EDGE_MAX } = BoloMap;
 const RGN_LO = EDGE_MIN + 1;   /* 21, inclusive */
@@ -20,8 +21,15 @@ for (let t of Object.keys(TERRAIN_COLORS)) {
 }
 for (let t = 10; t <= 15; t++) RGB[t] = RGB[t - 8];
 
-let entries = [];   /* {path, map, off, cx, cy} or {path, error} */
-let index = 0;
+let dir = null;     /* the folder on show: {path, name, parent}, as main.js lists it */
+
+/* The sidebar, top to bottom: the parent folder, subfolders, then files.
+ * Each is {kind: "up" | "dir" | "file", name, path, el}; a file also has n,
+ * its number among the files, and once read is loaded, with either
+ * {map, off, cx, cy} or {error}. */
+let rows = [];
+let index = 0;      /* the selected row */
+let file_count = 0;
 
 /* pan, in tiles, relative to the current map's land centre — kept across
  * maps so successive maps are seen from the same place */
@@ -31,6 +39,8 @@ let drag = null;
 let canvas = document.getElementById("view");
 let ctx = canvas.getContext("2d");
 let header = document.getElementById("header");
+let dir_el = document.getElementById("dir");
+let list_el = document.getElementById("list");
 let copy_button = document.getElementById("copy_button");
 let copy_status = document.getElementById("copy_status");
 let copy_status_timer = null;
@@ -83,13 +93,18 @@ function escape_html(s) {
 }
 
 function set_header(e) {
-	let line1 = `[${index + 1}/${entries.length}] <b>${escape_html(basename(e.path))}</b>`;
-	if (e.error) {
-		line1 += ` <span class="err">— ${escape_html(e.error)}</span>`;
+	let line1;
+	if (e.kind === "file") {
+		line1 = `[${e.n}/${file_count}] <b>${escape_html(e.name)}</b>`;
+		if (e.error) {
+			line1 += ` <span class="err">— ${escape_html(e.error)}</span>`;
+		} else if (e.loaded) {
+			line1 += ` &nbsp; pills ${e.map.pills.length} · bases ${e.map.bases.length} · spawns ${e.map.starts.length}`;
+		}
 	} else {
-		line1 += ` &nbsp; pills ${e.map.pills.length} · bases ${e.map.bases.length} · spawns ${e.map.starts.length}`;
+		line1 = `<b>${escape_html(e.name)}</b> &nbsp; ${e.kind === "up" ? "parent folder" : "folder"} · Enter to open`;
 	}
-	header.innerHTML = `${line1}<br><span class="path">${escape_html(e.path)}</span>`;
+	header.innerHTML = `${line1}<br><span class="path">${escape_html(e.path) || "&nbsp;"}</span>`;
 }
 
 function draw() {
@@ -100,11 +115,14 @@ function draw() {
 	ctx.fillStyle = "#0a0e16";
 	ctx.fillRect(0, 0, w, h);
 
-	let e = entries[index];
-	copy_button.disabled = !e;
-	if (!e) { header.textContent = "No maps."; return; }
+	let e = rows[index];
+	copy_button.disabled = !e || e.kind !== "file";
+	if (!e) {
+		if (dir) header.innerHTML = "Nothing here.<br>&nbsp;";
+		return;
+	}
 	set_header(e);
-	if (e.error) return;
+	if (e.kind !== "file" || !e.loaded || e.error) return;
 
 	let z = ZOOM;
 	/* view origin in tiles: the land centre (plus pan) lands mid-canvas */
@@ -183,18 +201,91 @@ function draw() {
 	for (let [i, s] of e.map.starts.entries()) label(i, s);
 }
 
-function go(i) {
-	if (entries.length === 0) return;
-	index = Math.max(0, Math.min(entries.length - 1, i));
-	draw();
+async function read(e) {
+	if (e.reading) return;
+	e.reading = true;
+	let result = await api.read_file(e.path);
+	try {
+		if (!result.ok) throw new Error(result.error);
+		e.map = parse(result.value);
+		e.off = build_offscreen(e.map);
+		Object.assign(e, land_centre(e.map));
+	} catch (err) {
+		e.error = err.message;
+	}
+	e.loaded = true;
+	if (rows[index] === e) draw();
 }
+
+/* Select a row. A file not yet read is drawn once its bytes arrive, the
+ * last picture staying up until then. */
+function go(i) {
+	index = Math.max(0, Math.min(rows.length - 1, i));
+	let e = rows[index];
+	let old = list_el.querySelector(".selected");
+	if (old) old.classList.remove("selected");
+	if (e) {
+		e.el.classList.add("selected");
+		e.el.scrollIntoView({ block: "nearest" });
+	}
+	if (e && e.kind === "file" && !e.loaded) read(e);
+	else draw();
+}
+
+/* Show a folder, selecting the row for select_path if it has one (the
+ * folder just left, on the way up), else its first file. A null dir_path
+ * is the folder to start in. */
+async function load_dir(dir_path, select_path) {
+	let result = await api.list_dir(dir_path);
+	if (!result.ok) {
+		if (dir) show_status(`Could not open folder: ${result.error}`, true);
+		else header.innerHTML = `<span class="err">Could not open folder: ${escape_html(result.error)}</span><br>&nbsp;`;
+		return;
+	}
+	dir = result.value;
+	dir_el.innerHTML = `<b>${escape_html(dir.name)}</b><br><span class="path">${escape_html(dir.path) || "&nbsp;"}</span>`;
+	dir_el.title = dir.path;
+	rows = [];
+	if (dir.parent !== null) rows.push({ kind: "up", name: "..", path: dir.parent });
+	for (let d of dir.dirs) rows.push({ kind: "dir", ...d });
+	for (let [i, f] of dir.files.entries()) rows.push({ kind: "file", n: i + 1, ...f });
+	file_count = dir.files.length;
+	list_el.textContent = "";
+	for (let [i, e] of rows.entries()) {
+		e.el = document.createElement("div");
+		e.el.className = `row ${e.kind}`;
+		e.el.textContent = e.name;
+		e.el.title = e.name;
+		e.el.dataset.i = i;
+		list_el.appendChild(e.el);
+	}
+	let i = select_path === undefined ? -1 : rows.findIndex(e => e.kind === "dir" && e.path === select_path);
+	if (i < 0) i = rows.findIndex(e => e.kind === "file");
+	go(i);
+}
+
+/* Returns whether the row was a folder to open. */
+function open_folder(e) {
+	if (!e || e.kind === "file") return false;
+	load_dir(e.path, e.kind === "up" ? dir.path : undefined);
+	return true;
+}
+
+list_el.addEventListener("click", ev => {
+	let el = ev.target.closest(".row");
+	if (!el) return;
+	let i = Number(el.dataset.i);
+	if (!open_folder(rows[i])) go(i);
+});
 
 document.addEventListener("keydown", ev => {
 	switch (ev.key) {
 		case "ArrowRight": case "ArrowDown": go(index + 1); break;
 		case "ArrowLeft": case "ArrowUp": go(index - 1); break;
-		case "Home": go(0); break;
-		case "End": go(entries.length - 1); break;
+		case "Home": go(rows.findIndex(e => e.kind === "file")); break;
+		case "End": go(rows.length - 1); break;
+		case "Enter": if (!open_folder(rows[index])) return; break;
+		case "Backspace": if (!open_folder(rows.find(e => e.kind === "up"))) return; break;
 		case "c": case "C": pan = { x: 0, y: 0 }; draw(); break;
 		default: return;
 	}
@@ -212,7 +303,7 @@ window.addEventListener("mousemove", ev => {
 });
 window.addEventListener("mouseup", () => { drag = null; });
 
-function show_copy_status(text, is_error) {
+function show_status(text, is_error) {
 	copy_status.textContent = text;
 	copy_status.className = is_error ? "err" : "";
 	clearTimeout(copy_status_timer);
@@ -220,18 +311,19 @@ function show_copy_status(text, is_error) {
 }
 
 copy_button.addEventListener("click", async () => {
-	let e = entries[index];
-	if (!e) return;
+	let e = rows[index];
+	if (!e || e.kind !== "file") return;
 	copy_button.disabled = true;
 	try {
 		let result = await api.copy_to_desktop(e.path);
 		if (result.ok) {
-			show_copy_status(`Copied to ${basename(result.dst)}`, false);
+			show_status(`Copied to ${basename(result.value)}`, false);
 		} else {
-			show_copy_status(`Copy failed: ${result.error}`, true);
+			show_status(`Copy failed: ${result.error}`, true);
 		}
 	} finally {
-		copy_button.disabled = false;
+		let now = rows[index];    /* the selection may have moved on meanwhile */
+		copy_button.disabled = !now || now.kind !== "file";
 	}
 });
 
@@ -239,19 +331,4 @@ window.addEventListener("resize", draw);
 
 BoloSprites.load(draw);
 
-api.on_maps(list => {
-	entries = list.map(e => {
-		if (!e.error) {
-			try {
-				e.map = parse(e.data);
-				e.off = build_offscreen(e.map);
-				Object.assign(e, land_centre(e.map));
-			} catch (err) {
-				e.error = err.message;
-			}
-		}
-		delete e.data;
-		return e;
-	});
-	go(0);
-});
+load_dir(null);

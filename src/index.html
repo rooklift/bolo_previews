@@ -7,10 +7,14 @@
 	<link rel="stylesheet" href="style.css">
 </head>
 <body>
+	<div id="sidebar">
+		<div id="dir">&nbsp;<br>&nbsp;</div>
+		<div id="list"></div>
+	</div>
 	<div id="layout">
-		<div id="header">Loading…</div>
+		<div id="header">Loading…<br>&nbsp;</div>
 		<canvas id="view"></canvas>
-		<div id="hint"><span>← → ↑ ↓ : previous / next map &nbsp;·&nbsp; Home / End &nbsp;·&nbsp; drag : pan &nbsp;·&nbsp; C : re-centre</span><span id="copy_status"></span><button id="copy_button" disabled>Copy to Desktop</button></div>
+		<div id="hint"><span>← → ↑ ↓ : previous / next &nbsp;·&nbsp; Home / End &nbsp;·&nbsp; Enter : open folder &nbsp;·&nbsp; Backspace : parent folder &nbsp;·&nbsp; drag : pan &nbsp;·&nbsp; C : re-centre</span><span id="copy_status"></span><button id="copy_button" disabled>Copy to Desktop</button></div>
 	</div>
 	<script src="format.js"></script>
 	<script src="legacy.js"></script>

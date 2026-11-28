@@ -1,12 +1,17 @@
 "use strict";
-/* Usage: electron . mapfolder
- * Every regular file in the folder (non-recursive, sorted by name) is read
- * here and handed to the renderer as one flat list. */
-const { app, BrowserWindow, dialog, ipcMain } = require("electron");
+/* Usage: electron . [mapfolder]
+ * The renderer asks for one folder listing at a time (non-recursive, sorted
+ * by name) and for a file's bytes only when that file is selected. With no
+ * folder given, it starts in the home folder. */
+const { app, BrowserWindow, ipcMain } = require("electron");
 const fs = require("fs");
 const path = require("path");
 
 const MAX_MAP_BYTES = 1 << 20;
+
+/* Stands in for a path: the list of drives, which on Windows is what lies
+ * above a drive root. Never a real path, as those are always absolute. */
+const DRIVES = "";
 
 function find_dir_arg() {
 	for (let arg of process.argv.slice(1)) {
@@ -19,28 +24,52 @@ function find_dir_arg() {
 	return null;
 }
 
-function read_entries(dir_path) {
-	let names = fs.readdirSync(dir_path).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-	let entries = [];
-	for (let name of names) {
-		let p = path.join(dir_path, name);
-		let stat;
-		try {
-			stat = fs.statSync(p);
-		} catch {
-			continue;
-		}
-		if (!stat.isFile()) continue;
-		let entry = { path: p, data: null, error: null };
-		try {
-			if (stat.size > MAX_MAP_BYTES) throw new Error(`${stat.size} bytes, far larger than any Bolo map`);
-			entry.data = new Uint8Array(fs.readFileSync(p));
-		} catch (err) {
-			entry.error = String(err.message || err);
-		}
-		entries.push(entry);
+function by_name(a, b) {
+	return a.name.localeCompare(b.name, undefined, { numeric: true });
+}
+
+function list_drives() {
+	let dirs = [];
+	for (let c = 65; c <= 90; c++) {
+		let root = String.fromCharCode(c) + ":\\";
+		if (fs.existsSync(root)) dirs.push({ name: root, path: root });
 	}
-	return entries;
+	return { path: DRIVES, name: "Drives", parent: null, dirs, files: [] };
+}
+
+/* One folder's subfolders and regular files, dot-names left out. parent is
+ * the folder above, DRIVES above a Windows drive root, or null at the top. */
+function list_dir(dir_path) {
+	if (dir_path === DRIVES) return list_drives();
+	dir_path = path.resolve(dir_path);
+	let dirs = [], files = [];
+	for (let d of fs.readdirSync(dir_path, { withFileTypes: true })) {
+		if (d.name.startsWith(".")) continue;
+		let p = path.join(dir_path, d.name);
+		let is_dir = d.isDirectory(), is_file = d.isFile();
+		if (d.isSymbolicLink()) {    /* which covers Windows junctions */
+			try {
+				let stat = fs.statSync(p);
+				is_dir = stat.isDirectory();
+				is_file = stat.isFile();
+			} catch {
+				continue;    /* dangling, or not ours to follow */
+			}
+		}
+		if (is_dir) dirs.push({ name: d.name, path: p });
+		else if (is_file) files.push({ name: d.name, path: p });
+	}
+	dirs.sort(by_name);
+	files.sort(by_name);
+	let parent = path.dirname(dir_path);
+	if (parent === dir_path) parent = process.platform === "win32" ? DRIVES : null;
+	return { path: dir_path, name: path.basename(dir_path) || dir_path, parent, dirs, files };
+}
+
+function read_file(p) {
+	let size = fs.statSync(p).size;
+	if (size > MAX_MAP_BYTES) throw new Error(`${size} bytes, far larger than any Bolo map`);
+	return new Uint8Array(fs.readFileSync(p));
 }
 
 /* Copies the file to the desktop, never overwriting: "foo.map", then
@@ -60,13 +89,21 @@ function copy_to_desktop(src) {
 	}
 }
 
-ipcMain.handle("copy_to_desktop", (e, src) => {
-	try {
-		return { ok: true, dst: copy_to_desktop(src) };
-	} catch (err) {
-		return { ok: false, error: String(err.message || err) };
-	}
-});
+/* Every request answers {ok: true, value} or {ok: false, error}. */
+function reply(fn) {
+	return (e, arg) => {
+		try {
+			return { ok: true, value: fn(arg) };
+		} catch (err) {
+			return { ok: false, error: String(err.message || err) };
+		}
+	};
+}
+
+/* a null path asks for the folder to start in */
+ipcMain.handle("list_dir", reply(p => list_dir(p === null ? find_dir_arg() || app.getPath("home") : p)));
+ipcMain.handle("read_file", reply(read_file));
+ipcMain.handle("copy_to_desktop", reply(copy_to_desktop));
 
 function create_window() {
 	let win = new BrowserWindow({
@@ -81,20 +118,6 @@ function create_window() {
 		},
 	});
 	win.loadFile("index.html");
-	win.webContents.once("did-finish-load", () => {
-		let dir_path = find_dir_arg();
-		if (!dir_path) {
-			dialog.showErrorBox("No folder given", "Usage: electron . mapfolder");
-			app.quit();
-			return;
-		}
-		try {
-			win.webContents.send("maps", read_entries(dir_path));
-		} catch (err) {
-			dialog.showErrorBox("Could not read folder", String(err));
-			app.quit();
-		}
-	});
 }
 
 app.whenReady().then(create_window);

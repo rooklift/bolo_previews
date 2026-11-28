@@ -2,15 +2,17 @@
 
 Flip between all the Bolo maps in a folder, by Fable (with human oversight).
 
-Needs [Electron](https://www.electronjs.org). Give it a folder:
+Needs [Electron](https://www.electronjs.org). Give it a folder, or none to start in your home folder:
 
 ```
 electron src mapfolder
 ```
 
-On Windows, `start.pyw` does the same without a console window (drop a folder on it).
+On Windows, `start.pyw` does the same without a console window (drop a folder on it, or just open it).
 
-Every file in the folder (non-recursive) is shown as one page, at sprite scale, centred on its land. Arrow keys flip between maps, Home / End jump to the first / last, dragging pans, C re-centres, and the button copies the current map to the Desktop.
+The sidebar lists the current folder: the way up, its subfolders, then its files (names starting with a dot are left out). The selected file is shown at sprite scale, centred on its land. Arrow keys move through the list, Home / End jump to the first / last file, dragging pans, C re-centres, and the button copies the current map to the Desktop.
+
+Click a folder to open it, or select it and press Enter; Backspace goes up to the parent. On Windows, going up from a drive lists the drives.
 
 ## Shared with LGM
 
